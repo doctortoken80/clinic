@@ -2,12 +2,13 @@
 
 // Patient dashboard: the next token with its live status, plus the next few bookings.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import axios from "axios";
+import { RefreshCw } from "lucide-react";
 import { useAuth, useUser } from "@clerk/nextjs";
 import { Stethoscope, Ticket } from "lucide-react";
-import { TOKEN_POLL_MS, dateText, formatHHmm } from "@/lib/patient-booking";
+import { dateText, formatHHmm } from "@/lib/patient-booking";
 import Reveal from "@/components/Reveal";
 
 const ENDPOINT = "/api/user/dashboard";
@@ -39,11 +40,10 @@ function StatusBadge({ status }: { status: DashToken["status"] }) {
   const serving = status === "SERVING";
   return (
     <span
-      className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ${
-        serving
-          ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
-          : "bg-amber-50 text-amber-700 ring-amber-200"
-      }`}
+      className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ${serving
+        ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
+        : "bg-amber-50 text-amber-700 ring-amber-200"
+        }`}
     >
       {serving ? "Called" : "Waiting"}
     </span>
@@ -118,11 +118,10 @@ function NextTokenCard({ t }: { t: DashToken }) {
 
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
         <div
-          className={`flex h-20 w-20 shrink-0 flex-col items-center justify-center rounded-2xl text-white shadow-md ${
-            serving
-              ? "bg-gradient-to-br from-emerald-500 to-teal-500 shadow-emerald-500/30"
-              : "bg-gradient-to-br from-blue-600 to-indigo-600 shadow-indigo-500/30"
-          }`}
+          className={`flex h-20 w-20 shrink-0 flex-col items-center justify-center rounded-2xl text-white shadow-md ${serving
+            ? "bg-gradient-to-br from-emerald-500 to-teal-500 shadow-emerald-500/30"
+            : "bg-gradient-to-br from-blue-600 to-indigo-600 shadow-indigo-500/30"
+            }`}
         >
           <span className="text-[11px] opacity-80">Token</span>
           <span className="text-2xl font-bold leading-tight">#{t.tokenNumber}</span>
@@ -194,8 +193,14 @@ export default function Page() {
   const { user } = useUser();
   const [tokens, setTokens] = useState<DashToken[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const MIN_GAP_MS = 15_000;
+  const lastLoad = useRef(0);
+
 
   const load = useCallback(async () => {
+    lastLoad.current = Date.now();
     try {
       const { data } = await axios.get<{ tokens: DashToken[] }>(ENDPOINT, {
         headers: { Authorization: `Bearer ${await getToken()}` },
@@ -205,17 +210,32 @@ export default function Page() {
     } catch (err) {
       setError(
         (axios.isAxiosError(err) && err.response?.data?.message) ||
-          "Could not load your dashboard. Please try again."
+        "Could not load your dashboard. Please try again."
       );
     }
   }, [getToken]);
 
+
+  async function refresh() {
+    setRefreshing(true);
+    try {
+      await load();
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+
   useEffect(() => {
-    void load();
-    const id = setInterval(() => {
-      if (document.visibilityState === "visible") void load();
-    }, TOKEN_POLL_MS);
-    return () => clearInterval(id);
+    void load(); // once when the page opens
+
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && Date.now() - lastLoad.current > MIN_GAP_MS) {
+        void load(); // only when the user returns to the tab
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
   }, [load]);
 
   if (!tokens) {
@@ -252,6 +272,20 @@ export default function Page() {
           {error}
         </p>
       )}
+
+      <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+        <span>Please refresh to see the current status.</span>
+        <button
+          type="button"
+          onClick={refresh}
+          disabled={refreshing}
+          aria-busy={refreshing}
+          className={`inline-flex shrink-0 items-center gap-1 rounded-full bg-white px-3 py-1 font-medium text-amber-800 ring-1 ring-amber-200 hover:bg-amber-100 disabled:opacity-60 ${ring}`}
+        >
+          <RefreshCw size={12} className={refreshing ? "motion-safe:animate-spin" : ""} aria-hidden="true" />
+          {refreshing ? "Refreshing..." : "Refresh"}
+        </button>
+      </div>
 
       <Reveal index={1}>{next ? <NextTokenCard t={next} /> : <NoToken />}</Reveal>
 

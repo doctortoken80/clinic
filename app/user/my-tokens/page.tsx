@@ -11,7 +11,6 @@ import { useAuth } from "@clerk/nextjs";
 import { ChevronDown, Clock, Loader2, MapPin, MessageCircle, Navigation, Plus, RefreshCw, Stethoscope, TicketX } from "lucide-react";
 import { addDays, formatClock, todayIn } from "@/lib/booking";
 import {
-  TOKEN_POLL_MS,
   dateText,
   formatHHmm,
   tokenStatusText,
@@ -19,6 +18,9 @@ import {
   type MyToken,
 } from "@/lib/patient-booking";
 import Reveal from "@/components/Reveal";
+
+
+const MIN_GAP_MS = 15_000;
 
 type RefundPreview = {
   canCancel: boolean;
@@ -520,7 +522,10 @@ export default function MyTokensPage() {
   const [preview, setPreview] = useState<RefundPreview | null | "failed">(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const lastLoad = useRef(0);
+
   const load = useCallback(async () => {
+    lastLoad.current = Date.now();
     try {
       const { data } = await axios.get<{ tokens: MyToken[] }>(ENDPOINT, {
         headers: { Authorization: `Bearer ${await getToken()}` },
@@ -539,10 +544,13 @@ export default function MyTokensPage() {
 
   useEffect(() => {
     void load();
-    const id = setInterval(() => {
-      if (document.visibilityState === "visible") void load();
-    }, TOKEN_POLL_MS);
-    return () => clearInterval(id);
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && Date.now() - lastLoad.current > MIN_GAP_MS) {
+        void load();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
   }, [load]);
 
   async function refresh() {
@@ -755,10 +763,8 @@ export default function MyTokensPage() {
 
         <div className="flex items-center gap-2 text-xs text-slate-500">
           {updatedAt && !error && (
-            <span className="flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-emerald-500 motion-safe:animate-pulse" aria-hidden="true" />
-              Live, updated{" "}
-              {updatedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" })}
+            <span>
+              Updated {updatedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
             </span>
           )}
           <button
@@ -774,8 +780,8 @@ export default function MyTokensPage() {
       </div>
 
       {tokens && error && (
-        <p role="status" className="text-xs text-amber-700">
-          {error}
+        <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          Please refresh to see the current status.
         </p>
       )}
 

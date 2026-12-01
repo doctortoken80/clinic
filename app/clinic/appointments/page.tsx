@@ -15,7 +15,7 @@ import SessionPanel, { type SessionActionName, type TokenActionName } from "./Se
 const ENDPOINT = "/api/clinic/appointments";
 const SESSION_ENDPOINT = "/api/clinic/sessions";
 const STORAGE_KEY = "clinic-appointments-doctor"; // which doctor is selected on this device
-const REFRESH_MS = 15_000; // new bookings show up without a manual refresh
+const MIN_GAP_MS = 15_000; 
 
 // Glassmorphism tokens (same family as DashboardShell)
 const ring = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400";
@@ -76,6 +76,9 @@ export default function AppointmentsPage() {
   const [doctorId, setDoctorId] = useState<string | null>(null);
   const latest = useRef(0); // ignores a slow response that arrives after a newer one
 
+  const [refreshing, setRefreshing] = useState(false);
+  const lastLoad = useRef(0);
+
   // Which button is waiting for the server, as "<id>:<action>" (null = none).
   // The ref blocks a second click in the same moment, before React re-renders.
   const [pending, setPending] = useState<string | null>(null);
@@ -84,11 +87,12 @@ export default function AppointmentsPage() {
   useEffect(() => {
     try {
       setDoctorId(localStorage.getItem(STORAGE_KEY));
-    } catch {}
+    } catch { }
   }, []);
 
   const load = useCallback(async () => {
     const id = ++latest.current;
+    lastLoad.current = Date.now();
     try {
       const res = await axios.get<Appointments>(ENDPOINT, {
         params: date ? { date } : undefined,
@@ -103,21 +107,29 @@ export default function AppointmentsPage() {
     }
   }, [date, authHeaders]);
 
+  async function refresh() {
+    setRefreshing(true);
+    try {
+      await load();
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
   useEffect(() => {
     void load();
   }, [load]);
 
   // Refresh every few seconds while the tab is open, and when coming back to it
+  // Refetch when the tab becomes visible again, but not more than once per 15 seconds
   useEffect(() => {
-    const tick = () => {
-      if (document.visibilityState === "visible") void load();
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && Date.now() - lastLoad.current > MIN_GAP_MS) {
+        void load();
+      }
     };
-    const timer = setInterval(tick, REFRESH_MS);
-    document.addEventListener("visibilitychange", tick);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", tick);
-    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
   }, [load]);
 
   function goTo(day: string) {
@@ -131,7 +143,7 @@ export default function AppointmentsPage() {
     setDoctorId(id);
     try {
       localStorage.setItem(STORAGE_KEY, id);
-    } catch {}
+    } catch { }
   }
 
   // Every button goes through here. The spinner stays until the server has answered
@@ -206,18 +218,16 @@ export default function AppointmentsPage() {
                   role="tab"
                   aria-selected={on}
                   onClick={() => pickDoctor(d.id)}
-                  className={`flex shrink-0 items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition ${ring} ${
-                    on
-                      ? `border-transparent ${gradient}`
-                      : "border-white/70 bg-white/60 text-slate-700 backdrop-blur-md hover:bg-white/90"
-                  }`}
+                  className={`flex shrink-0 items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition ${ring} ${on
+                    ? `border-transparent ${gradient}`
+                    : "border-white/70 bg-white/60 text-slate-700 backdrop-blur-md hover:bg-white/90"
+                    }`}
                 >
                   <span
-                    className={`flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full text-sm font-semibold ring-2 ${
-                      on
-                        ? "bg-white/20 ring-white/30"
-                        : "bg-linear-to-br from-blue-100 to-indigo-100 text-indigo-700 ring-white/80"
-                    }`}
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full text-sm font-semibold ring-2 ${on
+                      ? "bg-white/20 ring-white/30"
+                      : "bg-linear-to-br from-blue-100 to-indigo-100 text-indigo-700 ring-white/80"
+                      }`}
                   >
                     {d.image ? (
                       // eslint-disable-next-line @next/next/no-img-element
@@ -305,21 +315,29 @@ export default function AppointmentsPage() {
                 Today
               </button>
             )}
-            <button type="button" aria-label="Refresh" onClick={() => void load()} className={iconBtn}>
-              <RefreshCw size={16} aria-hidden="true" />
+            <button
+              type="button"
+              aria-label="Refresh"
+              onClick={refresh}
+              disabled={refreshing}
+              aria-busy={refreshing}
+              className={iconBtn}
+            >
+              <RefreshCw size={16} className={refreshing ? "motion-safe:animate-spin" : ""} aria-hidden="true" />
             </button>
           </div>
         </div>
       </Reveal>
 
+      {data && !readOnly && (
+        <p className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          New bookings do not appear automatically. Please refresh to see the current status.
+        </p>
+      )}
+
       {data && loadError && (
         <p role="alert" className={`mt-4 ${alertBox}`}>
           {loadError} Showing the last loaded data.
-        </p>
-      )}
-      {actionError && (
-        <p role="alert" className={`mt-4 ${alertBox}`}>
-          {actionError}
         </p>
       )}
 

@@ -2,16 +2,16 @@
 
 // app/clinic/dashboard/page.tsx
 
-import { useCallback, useEffect, useState } from "react";
 import axios from "axios";
-import { CalendarCheck, CalendarClock, Stethoscope, Users, type LucideIcon } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { CalendarCheck, CalendarClock, RefreshCw, Stethoscope, Users, type LucideIcon } from "lucide-react";
 import { formatDate, type BookingStatus, type QueueStatus } from "@/lib/booking";
 import Reveal from "@/components/Reveal";
 import { errorMessage, formatTime, initials } from "./doctors/shared";
 import { useAuthHeaders } from "./doctors/useAuthHeaders";
 
 const ENDPOINT = "/api/clinic/dashboard";
-const REFRESH_MS = 30_000; // no sockets, so the dashboard refreshes itself
+const MIN_GAP_MS = 15_000; // minimum gap between automatic refetches on tab focus = 30_000; // no sockets, so the dashboard refreshes itself
 
 // Glassmorphism tokens (same family as DashboardShell)
 const ring = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400";
@@ -144,7 +144,11 @@ export default function DashboardPage() {
   const [data, setData] = useState<Dashboard | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
+  const [refreshing, setRefreshing] = useState(false);
+  const lastLoad = useRef(0);
+
   const load = useCallback(async () => {
+    lastLoad.current = Date.now();
     try {
       const res = await axios.get<Dashboard>(ENDPOINT, { headers: await authHeaders() });
       setData(res.data);
@@ -154,12 +158,25 @@ export default function DashboardPage() {
     }
   }, [authHeaders]);
 
+  async function refresh() {
+    setRefreshing(true);
+    try {
+      await load();
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
   useEffect(() => {
-    void load();
-    const timer = setInterval(() => {
-      if (document.visibilityState === "visible") void load();
-    }, REFRESH_MS);
-    return () => clearInterval(timer);
+    void load(); // once when the page opens
+
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && Date.now() - lastLoad.current > MIN_GAP_MS) {
+        void load();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
   }, [load]);
 
   /* ---- loading / error states ---- */
@@ -189,7 +206,7 @@ export default function DashboardPage() {
 
   const tokenNote = data.todayTokens
     ? `${tokens.waiting} waiting, ${tokens.serving} serving, ${tokens.completed} done` +
-      (tokens.cancelled ? `, ${tokens.cancelled} cancelled` : "")
+    (tokens.cancelled ? `, ${tokens.cancelled} cancelled` : "")
     : tokens.cancelled
       ? `${tokens.cancelled} cancelled`
       : "No tokens booked yet";
@@ -219,6 +236,20 @@ export default function DashboardPage() {
         </h1>
         <p className="mt-1.5 text-sm text-slate-500">{formatDate(data.date)}</p>
       </Reveal>
+
+      <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+        <span>Please refresh to see the current status.</span>
+        <button
+          type="button"
+          onClick={refresh}
+          disabled={refreshing}
+          aria-busy={refreshing}
+          className={`inline-flex shrink-0 items-center gap-1 rounded-full bg-white px-3 py-1 font-medium text-amber-800 ring-1 ring-amber-200 hover:bg-amber-100 disabled:opacity-60 ${ring}`}
+        >
+          <RefreshCw size={12} className={refreshing ? "motion-safe:animate-spin" : ""} aria-hidden="true" />
+          {refreshing ? "Refreshing..." : "Refresh"}
+        </button>
+      </div>
 
       {loadError && (
         <p role="status" className="text-xs text-amber-700">
