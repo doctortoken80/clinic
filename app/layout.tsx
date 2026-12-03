@@ -3,11 +3,11 @@ import { Fraunces, Public_Sans, IBM_Plex_Mono } from "next/font/google";
 import "./globals.css";
 import { ClerkProvider } from "@clerk/nextjs";
 
-   const fraunces = Fraunces({
-     subsets: ["latin"],
-     variable: "--font-fraunces",
-     display: "swap",
-   });
+const fraunces = Fraunces({
+  subsets: ["latin"],
+  variable: "--font-fraunces",
+  display: "swap",
+});
 
 const publicSans = Public_Sans({
   subsets: ["latin"],
@@ -27,7 +27,13 @@ export const metadata: Metadata = {
   title: "Doctors Token — Care that keeps pace with you",
   description:
     "Doctors Token offers multi-specialty and surgical care with same-week appointments, led by a team you can actually reach.",
+
+  icons: {
+    icon: "/favicon.ico",
+  },
+
 };
+
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
