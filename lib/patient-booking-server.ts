@@ -53,10 +53,17 @@ export async function requireUser(): Promise<{ userId: string } | { error: NextR
 export async function loadAvailability(doctorId: string, userId: string): Promise<Availability> {
   const doctor = await prisma.doctor.findFirst({
     where: { id: doctorId, isActive: true, clinic: { isApproved: true } },
-    select: { clinic: { select: { id: true, timezone: true } } },
+    select: {
+      clinic: { select: { id: true, timezone: true } },
+      schedules: { select: { day: true, startTime: true, endTime: true } },
+    },
   });
   if (!doctor) throw new ApiError(404, "Doctor not found.");
   const { id: clinicId, timezone } = doctor.clinic;
+
+  // only sessions that match the CURRENT weekly schedule may be shown
+  const WEEKDAY = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+  const allowed = new Set(doctor.schedules.map((s) => `${s.day}|${s.startTime}|${s.endTime}`));
 
   const today = todayIn(timezone);
   const dates = Array.from({ length: DAYS_AHEAD }, (_, i) => addDays(today, i));
@@ -89,6 +96,10 @@ export async function loadAvailability(doctorId: string, userId: string): Promis
   const byDate = new Map<string, PatientSession[]>();
 
   for (const row of rows) {
+    // skip sessions created from an OLD schedule
+    const weekday = WEEKDAY[row.date.getUTCDay()];
+    if (!allowed.has(`${weekday}|${row.startTime}|${row.endTime}`)) continue;
+
     const status = bookingStatus(row, now);
     const session: PatientSession = {
       id: row.id,
@@ -420,8 +431,8 @@ export async function loadMyTokens(userId: string): Promise<MyToken[]> {
 
       const ahead = waiting
         ? await prisma.booking.count({
-            where: { sessionId: s.id, status: "CONFIRMED", queuePosition: { lt: b.queuePosition } },
-          })
+          where: { sessionId: s.id, status: "CONFIRMED", queuePosition: { lt: b.queuePosition } },
+        })
         : 0;
 
       let estimate: MyToken["estimate"] = null;

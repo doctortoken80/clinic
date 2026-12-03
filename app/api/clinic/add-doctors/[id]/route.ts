@@ -4,6 +4,7 @@ import { z } from "zod";
 import imagekit from "@/config/imageKit";
 import { prisma } from "@/lib/prisma";
 import authClinic from "@/middlewere/authClinic";
+import { todayIn } from "@/lib/booking";
 import specialties from "@/data/specialties.json";
 
 /* ------------------------------ validation ------------------------------ */
@@ -106,6 +107,7 @@ export async function GET(_req: Request, { params }: Ctx) {
     if ("error" in result) return result.error;
 
     try {
+        
         const doctor = await prisma.doctor.findFirst({
             where: { id, clinicId: result.clinicId }, // clinic can only see its own doctors
             select: {
@@ -215,6 +217,14 @@ export async function PATCH(request: Request, { params }: Ctx) {
             return json("Nothing to update", 400);
         }
 
+        // clinic timezone, needed to know what "today" means when cleaning old sessions
+        const clinic = data.schedules
+            ? await prisma.clinic.findUnique({
+                  where: { id: result.clinicId },
+                  select: { timezone: true },
+              })
+            : null;
+
         // upload only after validation passed
         if (hasImage) {
             uploaded = await imagekit.upload({
@@ -224,10 +234,24 @@ export async function PATCH(request: Request, { params }: Ctx) {
             });
         }
 
-        // delete + recreate schedules and update the doctor in ONE transaction
+        // delete + recreate schedules, clean old sessions and update the doctor in ONE transaction
         const doctor = await prisma.$transaction(async (tx) => {
             if (data.schedules) {
                 await tx.doctorSchedule.deleteMany({ where: { doctorId: id } });
+
+                // Remove today's and upcoming sessions built from the OLD schedule,
+                // but only the ones nobody has booked and the doctor has not started.
+                // ensureSessions() recreates them from the new schedule on the next load.
+                if (clinic) {
+                    await tx.doctorSession.deleteMany({
+                        where: {
+                            doctorId: id,
+                            date: { gte: new Date(todayIn(clinic.timezone)) },
+                            queueStatus: "NOT_STARTED",
+                            bookings: { none: {} },
+                        },
+                    });
+                }
             }
 
             return tx.doctor.update({
@@ -272,7 +296,7 @@ export async function PATCH(request: Request, { params }: Ctx) {
 
         return NextResponse.json({ doctor });
     } catch (err) {
-        console.error("PATCH /api/clinic/doctors/[id]", err);
+        console.error("PATCH /api/clinic/add-doctors/[id]", err);
 
         // DB failed: remove the photo we just uploaded
         if (uploaded) await imagekit.deleteFile(uploaded.fileId).catch(() => {});
