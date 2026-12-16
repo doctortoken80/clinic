@@ -1,13 +1,12 @@
 // src/lib/patient-booking.ts
 // Types and helpers for the patient screens. No database code, so client components can import it.
-
-import type { BookingStatus, QueueStatus, TokenStatus } from "@/lib/booking";
+import { zonedToUtc, type BookingStatus, type QueueStatus, type TokenStatus } from "@/lib/booking";
 
 export const DAYS_AHEAD = 7; // patients can look at today + the next 6 days
 export const MAX_ACTIVE_TOKENS = 3; // per patient account, per session (family members, not spam)
 export const DEFAULT_TOKEN_MINUTES = 10; // used until the doctor has completed some tokens
 export const TOKEN_POLL_MS = 5000; // the token page checks the status this often (no sockets)
-
+export const CANCEL_CUTOFF_MINUTES = 60;
 /* -------------------------------- formatting -------------------------------- */
 
 // "2026-10-20" -> "Tue, 20 Oct"
@@ -19,6 +18,17 @@ export function dateText(date: string): string {
     month: "short",
   }).format(new Date(`${date}T00:00:00Z`));
 }
+
+
+export function cancelDeadline(date: string, startTime: string, timezone: string): Date {
+  return new Date(zonedToUtc(date, startTime, timezone).getTime() - CANCEL_CUTOFF_MINUTES * 60_000);
+}
+
+export function canUserCancel(date: string, startTime: string, timezone: string, queueStatus: QueueStatus) {
+  // also closed if the clinic starts the queue early
+  return queueStatus === "NOT_STARTED" && Date.now() < cancelDeadline(date, startTime, timezone).getTime();
+}
+
 
 /* ------------------------------ patient details ------------------------------ */
 

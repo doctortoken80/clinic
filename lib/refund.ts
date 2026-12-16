@@ -3,6 +3,7 @@
 
 import { prisma } from "@/lib/prisma";
 import { createRefund, estimateFee, CashfreeError } from "@/lib/cashfree";
+import { canUserCancel } from "./patient-booking";
 
 export type RefundReasonT =
   | "USER_CANCELLED"
@@ -128,12 +129,29 @@ export async function cancelBooking(opts: {
 
   const booking = await prisma.booking.findUnique({
     where: { id: bookingId },
-    include: { payment: true, clinic: { select: { userCancelRefundPercent: true } } },
+    include: {
+      payment: true,
+      clinic: { select: { userCancelRefundPercent: true, timezone: true } },
+      session: { select: { date: true, startTime: true, queueStatus: true } },
+    },
   });
   if (!booking) return { ok: false, error: "NOT_FOUND" };
   if (actor === "USER" && booking.userId !== userId) return { ok: false, error: "FORBIDDEN" };
   if (!(CANCELLABLE as readonly string[]).includes(booking.status)) {
     return { ok: false, error: "NOT_CANCELLABLE" };
+  }
+
+  if (
+    actor === "USER" &&
+    booking.status === "CONFIRMED" &&
+    !canUserCancel(
+      booking.session.date.toISOString().slice(0, 10),
+      booking.session.startTime,
+      booking.clinic.timezone,
+      booking.session.queueStatus
+    )
+  ) {
+    return { ok: false, error: "CANCEL_WINDOW_CLOSED" };
   }
 
   const reason: RefundReasonT =

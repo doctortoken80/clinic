@@ -11,6 +11,8 @@ import { useAuth } from "@clerk/nextjs";
 import { ChevronDown, Clock, Loader2, MapPin, MessageCircle, Navigation, Plus, RefreshCw, Stethoscope, TicketX } from "lucide-react";
 import { addDays, formatClock, todayIn } from "@/lib/booking";
 import {
+  cancelDeadline,
+  canUserCancel,
   dateText,
   formatHHmm,
   tokenStatusText,
@@ -48,8 +50,9 @@ const bar = "rounded-full bg-slate-200/80";
 const isActive = (t: MyToken) =>
   t.status === "SERVING" || (t.status === "CONFIRMED" && t.queueStatus !== "ENDED");
 
-// Only a waiting token can be cancelled. Once it is being served, it cannot.
-const canCancel = (t: MyToken) => t.status === "CONFIRMED" && t.queueStatus !== "ENDED";
+// Only a waiting token can be cancelled, and only until 1 hour before the doctor starts
+const canCancel = (t: MyToken) =>
+  t.status === "CONFIRMED" && canUserCancel(t.date, t.startTime, t.timezone, t.queueStatus);
 
 function dayLabel(t: MyToken): string {
   const today = todayIn(t.timezone);
@@ -186,6 +189,7 @@ function ActiveCard({
 }) {
   const serving = t.status === "SERVING";
   const est = estimateText(t);
+  const cancellable = canCancel(t);
 
   return (
     <li>
@@ -261,15 +265,22 @@ function ActiveCard({
               </a>
             </div>
 
-            {canCancel(t) && (
-              <div className="flex justify-end pt-1.5">
-                <button
-                  type="button"
-                  onClick={() => onCancel(t)}
-                  className={`inline-flex items-center gap-1.5 rounded-full border border-rose-200 bg-white/70 px-3.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 ${ring}`}
-                >
-                  <TicketX size={14} aria-hidden="true" /> Cancel token
-                </button>
+            {t.status === "CONFIRMED" && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5">
+                <p className="text-xs text-slate-500">
+                  {cancellable
+                    ? `You can cancel until ${formatClock(cancelDeadline(t.date, t.startTime, t.timezone), t.timezone)}, ${dayLabel(t)}`
+                    : "Cancellation is closed for this token"}
+                </p>
+                {cancellable && (
+                  <button
+                    type="button"
+                    onClick={() => onCancel(t)}
+                    className={`inline-flex items-center gap-1.5 rounded-full border border-rose-200 bg-white/70 px-3.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 ${ring}`}
+                  >
+                    <TicketX size={14} aria-hidden="true" /> Cancel token
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -279,7 +290,6 @@ function ActiveCard({
   );
 }
 
-// Finished tokens: one compact row each
 // Finished tokens: one compact row each, "View details" opens the payment / refund info
 function PastRow({ t, index }: { t: MyToken; index: number }) {
   const [open, setOpen] = useState(false);
@@ -325,7 +335,7 @@ function PastRow({ t, index }: { t: MyToken; index: number }) {
           {open && (
             <div id={panelId} className="mt-3 space-y-3 border-t border-white/70 pt-3 text-sm">
               {!cancelled ? (
-                <p className="font-medium text-emerald-700">Completed</p>
+                <p className="font-medium text-emerald-700">{tokenStatusText(t)}</p>
               ) : (
                 <>
                   <p className="font-medium text-rose-600">{cancelledByText(t)}</p>
@@ -405,11 +415,13 @@ function CancelDialog({
   token: MyToken;
   busy: boolean;
   error: string | null;
-  preview: RefundPreview | null | "failed"; // null = load ho raha hai
+  preview: RefundPreview | null | "failed"; // null = still loading
   onConfirm: () => void;
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  // the server says this token can no longer be cancelled
+  const closed = preview !== null && preview !== "failed" && !preview.canCancel;
 
   useEffect(() => {
     const dialog = ref.current;
@@ -451,7 +463,7 @@ function CancelDialog({
           </p>
         )}
 
-        {preview && preview !== "failed" && preview.paid && (
+        {preview && preview !== "failed" && preview.canCancel && preview.paid && (
           <div className="mt-4 space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm">
             <div className="flex justify-between text-slate-600">
               <span>You paid</span>
@@ -471,6 +483,16 @@ function CancelDialog({
           </div>
         )}
 
+        {closed && !error && (
+          <p className="mt-3 text-sm text-rose-600">This token can no longer be cancelled.</p>
+        )}
+
+        {error && (
+          <p role="alert" className="mt-3 text-sm text-rose-600">
+            {error}
+          </p>
+        )}
+
         <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
           <button
             type="button"
@@ -483,7 +505,7 @@ function CancelDialog({
           <button
             type="button"
             onClick={onConfirm}
-            disabled={busy || preview === null}
+            disabled={busy || preview === null || closed}
             aria-busy={busy}
             className={`inline-flex items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white shadow-md shadow-rose-500/30 hover:bg-rose-700 disabled:opacity-60 ${ring}`}
           >
@@ -551,6 +573,14 @@ export default function MyTokensPage() {
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [load]);
+
+  // Refresh the queue while the tab is open
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (document.visibilityState === "visible") void load();
+    }, MIN_GAP_MS);
+    return () => clearInterval(id);
   }, [load]);
 
   async function refresh() {

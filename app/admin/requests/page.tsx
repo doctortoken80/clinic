@@ -2,7 +2,7 @@
 
 /* eslint-disable @next/next/no-img-element */
 import { useEffect, useState } from "react";
-import { Check, CheckCircle2, Clock, Eye, Mail, MapPin, Phone, X } from "lucide-react";
+import { Check, CheckCircle2, Clock, Eye, Mail, MapPin, Phone, X, Trash } from "lucide-react";
 import axios from "axios";
 import { useAuth } from "@clerk/nextjs";
 
@@ -24,7 +24,7 @@ type ClinicRequest = {
 
 type Filter = "pending" | "approved" | "all";
 
-// GET lists pending clinics and POST approves one. A second route lists approved clinics.
+// GET lists pending clinics and POST approves or disables one. A second route lists approved clinics.
 const PENDING_API = "/api/admin/approve-clinic";
 const APPROVED_API = "/api/admin/approved-clinic";
 const glass = "border border-white/60 bg-white/40 shadow-lg shadow-indigo-900/5 backdrop-blur-xl";
@@ -42,12 +42,13 @@ function StatusBadge({ approved }: { approved: boolean }) {
 
 type CardProps = {
   clinic: ClinicRequest;
-  approving: boolean;
+  busy: boolean; // true while approving or disabling
   onApprove: () => void;
+  onDisable: () => void;
   onView: () => void;
 };
 
-function ClinicCard({ clinic, approving, onApprove, onView }: CardProps) {
+function ClinicCard({ clinic, busy, onApprove, onDisable, onView }: CardProps) {
   const date = new Date(clinic.createdAt).toLocaleDateString("en-IN", {
     day: "numeric",
     month: "short",
@@ -106,14 +107,24 @@ function ClinicCard({ clinic, approving, onApprove, onView }: CardProps) {
           View details
         </button>
 
-        {!clinic.isApproved && (
+        {clinic.isApproved ? (
+          <button
+            onClick={onDisable}
+            style={{ backgroundColor: "#dc2626", color: "#fff" }}
+            disabled={busy}
+            className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl  px-4 py-2.5 text-sm font-semibold text-white shadow-md hover:brightness-90 disabled:opacity-60"
+          >
+            <Trash size={16} />
+            {busy ? "Disabling..." : "Disable clinic"}
+          </button>
+        ) : (
           <button
             onClick={onApprove}
-            disabled={approving}
+            disabled={busy}
             className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-linear-to-r from-blue-600 to-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-md shadow-blue-500/30 hover:from-blue-700 hover:to-indigo-700 disabled:opacity-60"
           >
             <Check size={16} />
-            {approving ? "Approving..." : "Approve clinic"}
+            {busy ? "Approving..." : "Approve clinic"}
           </button>
         )}
       </div>
@@ -132,12 +143,12 @@ function Row({ label, value }: { label: string; value: string }) {
 
 type ModalProps = {
   clinic: ClinicRequest;
-  approving: boolean;
+  busy: boolean;
   onApprove: () => void;
   onClose: () => void;
 };
 
-function ClinicModal({ clinic, approving, onApprove, onClose }: ModalProps) {
+function ClinicModal({ clinic, busy, onApprove, onClose }: ModalProps) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -190,11 +201,11 @@ function ClinicModal({ clinic, approving, onApprove, onClose }: ModalProps) {
         {!clinic.isApproved && (
           <button
             onClick={onApprove}
-            disabled={approving}
+            disabled={busy}
             className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-linear-to-r from-blue-600 to-indigo-600 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-60"
           >
             <Check size={16} />
-            {approving ? "Approving..." : "Approve clinic"}
+            {busy ? "Approving..." : "Approve clinic"}
           </button>
         )}
       </div>
@@ -208,7 +219,7 @@ export default function Page() {
   const [filter, setFilter] = useState<Filter>("pending");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selected = requests.find((r) => r.id === selectedId) ?? null;
 
@@ -232,22 +243,24 @@ export default function Page() {
     fetchRequests();
   }, [getToken]);
 
-  async function approve(id: string) {
-    setApprovingId(id);
+  async function setApproval(id: string, isApproved: boolean) {
+    if (!isApproved && !window.confirm("Disable this clinic?")) return;
+
+    setBusyId(id);
     setError("");
     try {
       const token = await getToken();
       await axios.post(
         PENDING_API,
-        { clinicId: id, isApproved: true },
+        { clinicId: id, isApproved },
         { headers: { Authorization: `Bearer ${token}` } },
       );
-      setRequests((prev) => prev.map((r) => (r.id === id ? { ...r, isApproved: true } : r)));
+      setRequests((prev) => prev.map((r) => (r.id === id ? { ...r, isApproved } : r)));
     } catch (err) {
       console.error(err);
-      setError("Could not approve this clinic. Please try again.");
+      setError(`Could not ${isApproved ? "approve" : "disable"} this clinic. Please try again.`);
     } finally {
-      setApprovingId(null);
+      setBusyId(null);
     }
   }
 
@@ -296,9 +309,10 @@ export default function Page() {
             <ClinicCard
               key={clinic.id}
               clinic={clinic}
-              approving={approvingId === clinic.id}
+              busy={busyId === clinic.id}
               onView={() => setSelectedId(clinic.id)}
-              onApprove={() => approve(clinic.id)}
+              onApprove={() => setApproval(clinic.id, true)}
+              onDisable={() => setApproval(clinic.id, false)}
             />
           ))}
         </div>
@@ -307,8 +321,8 @@ export default function Page() {
       {selected && (
         <ClinicModal
           clinic={selected}
-          approving={approvingId === selected.id}
-          onApprove={() => approve(selected.id)}
+          busy={busyId === selected.id}
+          onApprove={() => setApproval(selected.id, true)}
           onClose={() => setSelectedId(null)}
         />
       )}

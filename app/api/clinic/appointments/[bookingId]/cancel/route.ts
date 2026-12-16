@@ -1,17 +1,30 @@
-// GET   -> cancel se pehle refund preview (kitna wapas milega)
-// PATCH -> patient ka token cancel + refund (Razorpay fee kaat ke)
+// GET   -> refund preview before cancelling
+// PATCH -> patient cancels token + refund (Cashfree fee deducted)
 
 import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { prisma } from "@/lib/prisma";
 import { calcRefund, cancelBooking, ensureFee } from "@/lib/refund";
+import { canUserCancel } from "@/lib/patient-booking";
+import type { QueueStatus } from "@/lib/booking";
 
 const json = (message: string, status: number) => NextResponse.json({ message }, { status });
 
 type Ctx = { params: Promise<{ bookingId: string }> };
 
-// Cancel kyun nahi ho sakta? null = ho sakta hai
-function blockReason(b: { status: string; session: { queueStatus: string } }): string | null {
+const CLOSED_MESSAGE = "Cancellation closes 1 hour before the doctor starts";
+
+const timing = {
+  clinic: { select: { userCancelRefundPercent: true, timezone: true } },
+  session: { select: { date: true, startTime: true, queueStatus: true } },
+} as const;
+
+// Why can't it be cancelled? null = it can
+function blockReason(b: {
+  status: string;
+  clinic: { timezone: string };
+  session: { date: Date; startTime: string; queueStatus: QueueStatus };
+}): string | null {
   if (b.status === "SERVING") {
     return "The doctor is already seeing you, so this token can no longer be cancelled";
   }
@@ -19,6 +32,11 @@ function blockReason(b: { status: string; session: { queueStatus: string } }): s
   if (b.status === "CANCELLED") return "This token is already cancelled";
   if (b.session.queueStatus === "ENDED") return "This session has ended";
   if (b.status !== "CONFIRMED") return "This token can no longer be cancelled";
+
+  const date = b.session.date.toISOString().slice(0, 10);
+  if (!canUserCancel(date, b.session.startTime, b.clinic.timezone, b.session.queueStatus)) {
+    return CLOSED_MESSAGE;
+  }
   return null;
 }
 
@@ -32,11 +50,7 @@ export async function GET(_req: Request, { params }: Ctx) {
   try {
     const b = await prisma.booking.findFirst({
       where: { id: bookingId, userId },
-      include: {
-        payment: true,
-        clinic: { select: { userCancelRefundPercent: true } },
-        session: { select: { queueStatus: true } },
-      },
+      include: { payment: true, ...timing },
     });
     if (!b) return json("Token not found", 404);
 
@@ -55,7 +69,7 @@ export async function GET(_req: Request, { params }: Ctx) {
         paid,
         paidRupees: paid ? b.amount / 100 : 0,
         refundRupees: refund / 100,
-        feeRupees: paid ? (b.amount - refund) / 100 : 0,
+        feeRupees: paid && !blocked ? (b.amount - refund) / 100 : 0,
       },
       { headers: { "Cache-Control": "no-store" } }
     );
@@ -76,7 +90,7 @@ export async function PATCH(_req: Request, { params }: Ctx) {
   try {
     const b = await prisma.booking.findFirst({
       where: { id: bookingId, userId },
-      select: { status: true, session: { select: { queueStatus: true } } },
+      select: { status: true, ...timing },
     });
     if (!b) return json("Token not found", 404);
 
@@ -87,6 +101,7 @@ export async function PATCH(_req: Request, { params }: Ctx) {
     if (!r.ok) {
       if (r.error === "NOT_FOUND") return json("Token not found", 404);
       if (r.error === "FORBIDDEN") return json("This token does not belong to you", 403);
+      if (r.error === "CANCEL_WINDOW_CLOSED") return json(CLOSED_MESSAGE, 409);
       return json("This token just changed. Please refresh and try again.", 409);
     }
 
